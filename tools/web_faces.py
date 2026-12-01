@@ -190,6 +190,69 @@ def likeness(c):
     return bool(LIKENESS.search(c)) and not DOES.match(c)
 
 
+# Darpan, 1 Dec 2026 ("only things with Bapa should be in the home page year flags", "the reports if not related to
+# bapa should be part of the database, search, reports for the day"): a poster from a News report (International
+# Volunteer Day, London, 30 Nov 2013) stood on Today's 2013 flag, taken for Bapa by the small picture of him printed
+# in its corner, while he was in Sarangpur. A News report's photo now joins Bapa's pages only when the report is from
+# where Bapa was: its place names a town his own albums (the baps.org vicharan pages) show him in on
+# that day or within NEWS_NEAR days of it, and only when it has been looked at by eye and is in
+# data/news-with-bapa.txt (posters, newspaper pages and big screens showing him passed the face check in Bapa's own
+# town too: 21 of the 1,635 that the place rule kept). Every other report photo stays where reports belong: Search and
+# the day's reports.
+NEWS_NEAR = 3
+NOT_A_TOWN = {'india', 'uk', 'usa', 'us', 'united kingdom', 'united states', 'england', 'europe', 'africa', 'kenya',
+              'canada', 'australia', 'new zealand', 'uae', 'gujarat', 'north america', 'asia pacific', 'asia', 'pacific',
+              'south africa', 'tanzania', 'uganda', 'mandir', 'swaminarayan', 'baps', 'akshardham', 'new', 'the'}
+
+
+def towns(place):
+    out = set()
+    for t in re.split(r'[,()&/]|\band\b', (place or '').lower()):
+        t = t.strip(' .\'"')
+        if len(t) > 2 and t not in NOT_A_TOWN and not re.search(r'\d|vicharan|maharaj', t):
+            out.add(t)
+    return out
+
+
+def news_away(db):
+    """The News report photos that are not from where Bapa was: {(album, file)}."""
+    if 'source' not in [r[1] for r in db.execute('PRAGMA table_info(photos)')]:
+        return set()
+    where = {}   # date -> the towns of Bapa's own albums
+    for d, d0, d1, place in db.execute("SELECT DISTINCT date, date_from, date_to, place FROM photos "
+                                       "WHERE source IS NOT 'news'"):
+        try:
+            a = datetime.date.fromisoformat(d or d0)
+            b = datetime.date.fromisoformat(d or d1 or d0)
+        except (TypeError, ValueError):
+            continue
+        if (b - a).days > 62:   # a whole year's album says nothing about one day
+            continue
+        t = towns(place)
+        while a <= b:
+            where.setdefault(a.isoformat(), set()).update(t)
+            a += datetime.timedelta(days=1)
+    looked = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'news-with-bapa.txt')
+    ok = {l.strip() for l in open(looked, encoding='utf-8') if l.strip() and l[0] != '#'} if os.path.exists(looked) else set()
+    away = set()
+    for al, fi, d, place in db.execute("SELECT album, file, coalesce(date, date_from), place FROM photos "
+                                            "WHERE source = 'news'"):
+        if f'{al}/{fi}' not in ok:   # not looked at by eye yet: a poster or a big screen can carry his face
+            away.add((al, fi))
+            continue
+        try:
+            day = datetime.date.fromisoformat(d)
+        except (TypeError, ValueError):
+            away.add((al, fi))
+            continue
+        near = set()
+        for k in range(-NEWS_NEAR, NEWS_NEAR + 1):
+            near |= where.get((day + datetime.timedelta(days=k)).isoformat(), set())
+        if not towns(place) & near:   # the report's own place: a caption can name a town the photo was not taken in
+            away.add((al, fi))
+    return away
+
+
 def pick(a):
     faces = load_faces(a.faces)
     scanned = {int(f[len(PREFIX):].split('-')[0]) for f in os.listdir(a.faces) if f.startswith(PREFIX)}
@@ -204,12 +267,14 @@ def pick(a):
         g = date or f'trip|{d0}|{d1}'
         groups.setdefault((g, y), []).append((album, file, cap or '', bapa or 0, d0))
     other = other_guru(src)
+    away = news_away(src)   # News report photos from somewhere Bapa was not
+    print(f'News report photos kept for Search and the reports only, off Bapa\'s pages: {len(away):,}')
 
     def seen(al, fi):   # Bapa recognised by face, in a photo that isn't of the other guru
         # and a sharp face: Bapa there in person, not his picture on a banner at the back of a stage or a tiny blurry
         # face far away (Darpan, 26 Oct 2026: 2017 Gandhinagar showed a children's drama with only the Bal Din banner)
         rec = faces.get(f'{al}/{fi}', [0])
-        return rec[0] >= R.SAME_PERSON and len(rec) > 6 and rec[6] >= R.SHARP_MIN and (al, fi) not in other
+        return rec[0] >= R.SAME_PERSON and len(rec) > 6 and rec[6] >= R.SHARP_MIN and (al, fi) not in other and (al, fi) not in away
 
     keep, why = {}, {'recognised': 0, 'unique moment': 0, 'pin': 0, 'caption only (year not in R2 yet)': 0, 'caption only (thin day)': 0}
     by_day = {}
@@ -228,6 +293,8 @@ def pick(a):
             if R.JUNK.search(c) and not pinned:   # website link text, not a photo of the day
                 continue
             if (al, fi) in other and not pinned:
+                continue
+            if (al, fi) in away and (al, fi) not in diary:
                 continue
             if likeness(c) and not pinned:
                 continue
