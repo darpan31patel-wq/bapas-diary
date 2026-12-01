@@ -459,11 +459,63 @@ const longDate = k => new Date(k + 'T12:00').toLocaleDateString('en-GB', { day: 
 const longMonth = k => new Date(k + '-01T12:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 let P = { day: null, month: null }, IMG = {};
 
+// the 2pm picture's own photos (Darpan, 1 Dec 2026: "this is what is showing on the studio dashboard but check the image that
+// was sent on whatsapp, 2 different images"). A day pack is made up to a week ahead, so its first choices are a guess. Once the
+// morning run has made the day, archive/shown.json on main records the photo each year really used: its caption and a small
+// sketch of the photo (make.fingerprint, 256 bits). "As the daily run picks" then starts from exactly those photos, and a year
+// the run left out starts hidden. His own changes still come first.
+const SHOWN_URL = 'https://raw.githubusercontent.com/darpan31patel-wq/bapas-diary/main/archive/shown.json';
+let SHOWN = null, SHOWN_AT = 0;
+function shownDays() {
+  if (!SHOWN || Date.now() - SHOWN_AT > 5 * 60e3) { SHOWN_AT = Date.now(); SHOWN = fetch(SHOWN_URL, { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({})) }
+  return SHOWN;
+}
+// the same sketch as make.fingerprint: grey, 17 by 16, each pixel brighter than the one to its right is a 1
+async function sketchOf(pack, c) {
+  try {
+    const src = c.small || c;
+    const blob = c.img ? await (await fetch(pack.base + c.img)).blob()
+      : (await (BINS[pack.base + src.f] ??= fetch(pack.base + src.f).then(r => r.blob()))).slice(src.at[0], src.at[0] + src.at[1], 'image/jpeg');
+    const bm = await createImageBitmap(blob), cv = document.createElement('canvas'); cv.width = 17; cv.height = 16;
+    const x = cv.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(bm, 0, 0, 17, 16);
+    const d = x.getImageData(0, 0, 17, 16).data, p = [];
+    for (let i = 0; i < d.length; i += 4) p.push(d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114);
+    let v = 0n; for (let i = 0; i < 256; i++) { const k = (i >> 4) * 17 + (i & 15); if (p[k] > p[k + 1]) v |= 1n << BigInt(i) }
+    return v;
+  } catch (e) { return null }
+}
+const bitsApart = (a, b) => { let x = a ^ b, n = 0; while (x) { n += Number(x & 1n); x >>= 1n } return n };
+async function runMatch(pack) {
+  const run = (await shownDays())[pack.date];
+  pack.run = null;
+  if (!run || typeof run !== 'object' || !Object.keys(run).length) return;
+  const years = pack.years || [], lost = [];
+  await Promise.all(years.map(async g => {
+    const v = run[String(g.year)];
+    if (!v) { g.runOff = true; return }
+    const all = g.cands.map((c, i) => [c, i]), same = all.filter(([c]) => v.c && (c.caption === v.c || c.original === v.c));
+    if (same.length === 1) { g.runPick = same[0][1]; return }
+    const pool = same.length ? same : all;
+    if (v.f && /^[0-9a-f]{64}$/.test(v.f)) {
+      const want = BigInt('0x' + v.f);
+      const d = (await Promise.all(pool.map(async ([c, i]) => { const k = await sketchOf(pack, c); return [k == null ? 999 : bitsApart(k, want), i] }))).sort((a, b) => a[0] - b[0]);
+      if (d.length && d[0][0] <= (same.length ? 256 : 40)) { g.runPick = d[0][1]; return }
+    }
+    if (same.length) g.runPick = same[0][1]; else lost.push(g.year);
+  }));
+  const have = new Set(years.map(g => String(g.year)));
+  pack.run = { lost, notInPack: Object.keys(run).filter(y => !have.has(y)).sort() };
+}
+// the picture the morning run made, for the side by side: today's is the one on the 'today' release (the 2pm send's own file);
+// any other day only has the pack's preview, drawn when the pack was made
+const londonToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+const TODAY_PIC = 'https://github.com/darpan31patel-wq/bapas-diary/releases/download/today/bapas-diary.jpg';
 async function loadPack(kind, key) {
   const base = `${ROOT}${kind}/${key}/`;
   const pack = await (await fetch(base + 'pack.json')).json();
   pack.base = base; pack.t0 = Date.now(); setTimeout(() => render(), 20.5e3);
   const groups = groupsOf(pack);
+  if (kind === 'day') await runMatch(pack);
   // the collage builder's packs (fields note, 9 Nov 2026) may add years (added: true, shown like any other card) and spares
   // (years with no sure photo of Bapa, offered as "add a year"); any other new field is simply kept
   if (kind === 'special' && pack.kind !== 'story') { pack.spares = pack.spares || []; const want = new Set((S.special.added || []).map(String)); pack.spares.slice().forEach(sp => { if (want.has(String(sp.year))) { pack.spares.splice(pack.spares.indexOf(sp), 1); groups.push(sp); sp.added = true } }); groups.sort((a, b) => (a.year || 0) - (b.year || 0) || (a.role === 'big' ? -1 : 0)) }
@@ -483,7 +535,7 @@ async function loadPack(kind, key) {
   const pickOf = g => kind === 'month' ? optPick(g, o.option) : (st[g.key]?.pick ?? defaultPick(g, o.photoStyle));
   const picks = groups.map(g => g.cands[pickOf(g)] || g.cands[0]).filter(Boolean);
   const rest = groups.flatMap(g => [...g.cands.slice(0, 6), ...[g.pickA, g.pickB, g.pickM].filter(i => i != null).map(i => g.cands[i])]).filter(c => c && !picks.includes(c));
-  const real = new Image(); real.crossOrigin = 'anonymous'; real.onload = () => { pack.realImg = real; render() }; real.src = base + (pack.real || 'real.jpg');
+  const real = new Image(); real.crossOrigin = 'anonymous'; real.onload = () => { if (!pack.run) { pack.realImg = real; render() } }; real.src = base + (pack.real || 'real.jpg');
   // lighter packs (Collage builder note, 14 Nov 2026): picks.jpg is one sheet holding the builder's first choice of every year
   // (long side 560), so the whole picture draws from one file of about 1 MB; each year's `pick` is its box on the sheet.
   // Photos also come as small copies (<year>-small.jpg, long side 500) for swapping and browsing. The full size copies
@@ -759,7 +811,7 @@ const FEST_WORDS = [[/annakut/i, 'Annakut'], [/diwali|deepavali/i, 'Diwali'], [/
 function captionFest(c) { const t = (c.original || '') + ' ' + (c.caption || ''); for (const [re, name] of FEST_WORDS) if (re.test(t)) return name; return '' }
 function dayCards(pack, o) {
   const bagz = stateOf(o);
-  return groupsOf(pack).filter(y => (bagz[y.key]?.on ?? true)).map(y => {
+  return groupsOf(pack).filter(y => (bagz[y.key]?.on ?? !y.runOff)).map(y => {
     const st = bagz[y.key] || {};
     const pick = st.pick ?? defaultPick(y, o.photoStyle);
     const c = y.cands[pick] || y.cands[0];
@@ -768,7 +820,7 @@ function dayCards(pack, o) {
   });
 }
 function defaultPick(y, style) {
-  if (style === 'auto') return 0;
+  if (style === 'auto') return y.runPick ?? 0;
   const score = c => {
     const fr = c.face ? c.face[3] / c.h : 0;
     if (style === 'close') return (c.face ? 1 : -5) + fr * 4;
@@ -2330,7 +2382,7 @@ function info(k) {
   return { g, st, pick: g.cands[pick] ? pick : 0, c, place: st.place ?? (c ? c.place : ''), caption: st.caption ?? (c ? c.caption : '') };
 }
 const keys = () => groupsOf(P[S.mode]).map(g => g.key);
-const shownKeys = () => S.mode === 'month' ? keys() : groupsOf(P[S.mode]).filter(g => stateOf(cur())[g.key]?.on ?? true).map(g => g.key);
+const shownKeys = () => S.mode === 'month' ? keys() : groupsOf(P[S.mode]).filter(g => stateOf(cur())[g.key]?.on ?? !g.runOff).map(g => g.key);
 const selected = () => { const o = cur(), ks = shownKeys(); if (!ks.includes(o.sel)) o.sel = ks[0] ?? null; return o.sel };
 const label = k => S.mode === 'day' ? String(k) : S.mode === 'month' ? `${k} ${P.month.title.split(' ')[0]}`
   : (g => g ? (g.role ? `${g.year}, ${g.role === 'big' ? 'the big photo' : 'small photo ' + keys().indexOf(k)}` : String(g.year)) : String(k))(groupsOf(P.special).find(g => g.key === k));
@@ -2637,7 +2689,7 @@ function waFromBox(v) { const o = S.day, t = String(v || '').replace(/\r/g, ''),
 function paneWords() {
   const day = S.mode !== 'month', pack = P[S.mode], o = cur();
   const list = keys().map(k => {
-    const x = info(k), on = day ? (stateOf(o)[k]?.on ?? true) : true;
+    const x = info(k), on = day ? (stateOf(o)[k]?.on ?? !(groupsOf(pack).find(g => g.key === k) || {}).runOff) : true;
     return `<div class="w ${on ? '' : 'off'}"><b>${esc(S.mode === 'special' ? label(k) : k)}${day ? `<br><label class="check" style="font:12px var(--sans)"><input type="checkbox" class="w-on" data-k="${k}" ${on ? 'checked' : ''}> show</label>` : ''}</b>
       <input type="text" class="place" data-f="place" data-k="${k}" value="${esc(x.place)}" aria-label="Place for ${esc(label(k))}">
       <textarea class="capedit" data-f="caption" data-k="${k}" rows="2" aria-label="Caption for ${esc(label(k))}">${esc(x.caption)}</textarea></div>`;
@@ -2751,6 +2803,13 @@ function lookPane(p, o) {
     <div class="seg"><button class="btn" id="${p}-resetall">Reset every setting to the daily look</button></div></div>`;
 }
 
+// one honest line: does this day start from the 2pm picture's own photos, or is it still a guess made ahead
+function runLine(pack) {
+  const made = pack.made ? new Date(pack.made).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) : '';
+  if (!pack.run) return `<span>${pack.date >= londonToday() ? 'The morning run has not made this day yet' : 'No record of the picture sent this day'}: these are first guesses${made ? ' from ' + esc(made) : ''}</span>`;
+  const odd = [pack.run.lost.length ? `${pack.run.lost.join(', ')} used a photo the Studio does not hold` : '', pack.run.notInPack.length ? `${pack.run.notInPack.join(', ')} ${pack.run.notInPack.length > 1 ? 'are' : 'is'} on the 2pm picture but not here` : ''].filter(Boolean).join('; ');
+  return `<span class="gold">Starts from the 2pm picture’s own photos</span>${odd ? `<span>${esc(odd)}</span>` : ''}`;
+}
 function build() {
   const day = S.mode === 'day', pack = P[S.mode], o = cur(), sp = S.mode === 'special';
   saveState();   // where he is, for when he comes back
@@ -2787,7 +2846,7 @@ function build() {
   if (!pack) { $('#pane').innerHTML = '<p class="hint">' + (day && WANT ? 'The photos for this day are not ready yet.' : S.mode === 'month' && WANTM ? 'The photos for this month are not ready yet.' : sp && !INDEX.specials.length ? 'No special picture pack yet.' : 'Loading photos…') + '</p>' + (sp ? queuePanel() : ''); $('#meta').textContent = day && WANT ? longDate(WANT) : S.mode === 'month' && WANTM ? longMonth(WANTM) : 'Loading photos…'; fe.hidden = true; wire(); return }
   selected();
   const total = groupsOf(pack).reduce((s, g) => s + g.cands.length, 0);
-  $('#meta').innerHTML = day ? `<b>${esc(pack.title)}</b><span>${dayCards(pack, o).length} of ${pack.years.length} years on the picture</span><span>${total} photos to choose from</span>`
+  $('#meta').innerHTML = day ? `<b>${esc(pack.title)}</b><span>${dayCards(pack, o).length} of ${pack.years.length} years on the picture</span><span>${total} photos to choose from</span>${runLine(pack)}`
     : sp ? `<b>${esc(pack.title)}</b>${pack.day_kind ? `<span>${esc(pack.day_kind)}</span>` : ''}<span>${pack.kind === 'story' ? 'a day in BAPS history' : `Every ${esc(pack.festival || '')}${pack.first && pack.last ? `, ${pack.first} to ${pack.last}` : ''}`}</span><span>${dayCards(pack, o).length} of ${pack.cards.length} cards on the picture</span><span>${total} photos to choose from</span>`
     : `<b>${esc(pack.title)}</b><span>${pack.days.length} days</span><span>${{ A: 'close-up images', B: 'activity', M: 'mixed' }[o.option]}</span><span>${total} photos to choose from</span>`;
   dTools(); dLibrary();
@@ -3950,7 +4009,10 @@ function applyLast(e) {
 function sideBySide() {
   const pack = P[S.mode]; if (!pack || S.mode === 'month' || !$('#compare').open) return;
   if (pendingPhotos()) { allReady().then(sideBySide); return }
-  $('#real').src = pack.base + 'real.jpg';
+  const sent = S.mode === 'day' && pack.run && pack.date === londonToday();
+  $('#real').src = sent ? `${TODAY_PIC}?d=${pack.date}` : pack.base + 'real.jpg';
+  const cap = document.querySelector('#compare figure figcaption');
+  if (cap) cap.textContent = S.mode !== 'day' ? 'The morning run’s picture' : sent ? 'The 2pm picture, exactly as this morning’s run made it' : `A preview drawn ahead${pack.made ? ' on ' + new Date(pack.made).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) : ''}, not the picture that was sent`;
   const o = cur(), c = document.createElement('canvas'); c.width = 1398; c.height = 645;
   const ctx = c.getContext('2d'); ctx.drawImage(view, 0, 0, c.width, c.height);
   const ch = HITS.filter(h => { const st = stateOf(o)[h.key]; return st && Object.keys(st).some(f => f !== 'on') });
