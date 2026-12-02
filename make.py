@@ -2842,6 +2842,9 @@ def story_words(v):
     return '', ''
 
 
+STORY_CARDS = False   # Darpan, 1 Dec 2026: 'no i only want photos changed my mind'. Photos only on the 2pm picture.
+
+
 def story_cards(day, photos):
     """Darpan, 23 Nov 2026 ('yes story cards'): a year with a written story of the very day (a day report, a Daily
     Satsang prasang, an old website prasang or the Jivan Charitra) but no photo gets a card of words on the cord, with
@@ -4412,7 +4415,7 @@ def main():
         print(f'  {x["y"]}  {x.get("p", "")[:28]:28}  Bapa {"%.2f" % x["sim"] if x["face"] else "not found, shown whole"}  {x["crop"]:5}  {caption(x)}')
 
     os.makedirs(a.out, exist_ok=True)
-    live = compose(story_cards(day, photos), day, seed=mmdd, style=LIVE_STYLE, history=story)
+    live = compose(story_cards(day, photos) if STORY_CARDS else photos, day, seed=mmdd, style=LIVE_STYLE, history=story)
     whatsapp = live.resize((4096, round(4096 * live.height / live.width)), Image.LANCZOS) if live.width > 4096 else live
     whatsapp.save(os.path.join(a.out, 'bapas-diary.jpg'), quality=93, optimize=True)   # WhatsApp photos go no wider than 4096; the 2pm photos use this copy
     live.save(os.path.join(a.out, 'bapas-diary.png'), optimize=True)   # the PNG is the final file (Darpan, 18 Oct 2026): crisp text
