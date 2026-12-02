@@ -182,6 +182,23 @@ def load_writings(paths):
         for key, v in items:
             if not isinstance(v, dict) or v.get('status') in ('missing', 'empty', 404):
                 continue
+            if kind == 'Wallpaper':   # one picture a month: thumbnail, full size download, and its page
+                lab = v.get('label') or ''
+                mon = MONTHS.get(lab[:3].lower())
+                mn = re.fullmatch(r'(?:Mobile\s*)?(\d{1,2})', lab.strip())   # "Mobile 05" or "05": the month's phone copy
+                if not mon and mn and 1 <= int(mn[1]) <= 12: mon = int(mn[1])
+                wd = f"{v['year']}-{mon:02d}" if mon and str(v.get('year', '')).isdigit() else None
+                links = [x for x in [v.get('thumb'), v.get('full_guess'), v.get('download')] if x]
+                rows.append([wd, None, f"{lab} {v.get('year')}".strip(), 'the wallpaper page' if wd else None, None, kind,
+                             f"Wallpaper {lab} {v.get('year')}".strip(), None, None, 1,
+                             '\n'.join(links) or None, v.get('page')])
+                pics.append(dict(site='baps.org Wallpaper', photo_url=v.get('full_guess') or v.get('thumb'),
+                                 caption=f"Wallpaper {lab} {v.get('year')}".strip(), date=wd,
+                                 date_written=f"{lab} {v.get('year')}".strip(), date_from='the wallpaper page',
+                                 page_url=v.get('page'), page_title=f"baps.org Wallpapers {v.get('year')}", heading=kind,
+                                 size='full size (not checked)' if v.get('full_guess') else 'small 160x90',
+                                 other_size_url=v.get('download')))
+                continue
             text = (v.get('text') or '').strip()
             page_day = key if re.fullmatch(r'\d{4}-\d\d-\d\d', key) else day_of(v.get('date'))
             url = v.get('url') or (ds_url(key) if kind == 'Daily Satsang' and page_day == key else
