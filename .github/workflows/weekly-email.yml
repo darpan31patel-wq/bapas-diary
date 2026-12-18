@@ -29,6 +29,9 @@ on:
       daily:
         description: 'Send the morning reminder instead (yes or no)'
         default: 'no'
+      slot:
+        description: 'Only for the Mac mini job starter: the timed slot it stands in for (makes this a real timed run)'
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -69,11 +72,13 @@ jobs:
         env:
           TEST: ${{ github.event.inputs.test || 'hello@bapas-diary.com' }}
           WEEK: ${{ github.event.inputs.week }}
+          # the Mac mini starts the timed runs on time (Darpan, 18 Dec 2026: GitHub's timer ran hours late) and says which slot
+          SLOT: ${{ github.event.schedule || github.event.inputs.slot }}
         run: |
           how=(--broadcast)
-          if [ "${{ github.event_name }}" != schedule ]; then how=(--test "$TEST"); fi
+          if [ "${{ github.event_name }}" != schedule ] && [ -z "$SLOT" ]; then how=(--test "$TEST"); fi
           # the 07:35 and 08:05 runs are the morning email; the Sunday 08:20 and 08:50 runs are the weekly email
-          if [ "${{ github.event.schedule }}" = '35 7 * * *' ] || [ "${{ github.event.schedule }}" = '5 8 * * *' ] || [ "${{ github.event.inputs.daily }}" = yes ]; then how+=(--daily); fi
+          if [ "$SLOT" = '35 7 * * *' ] || [ "$SLOT" = '5 8 * * *' ] || [ "${{ github.event.inputs.daily }}" = yes ]; then how+=(--daily); fi
           if [ "${{ github.event_name }}" = push ]; then WEEK=$(tr -d ' \n' < site/weekly/send-test.txt); fi
           python3 tools/web_weekly.py --db bapa.db --out weekly ${WEEK:+--week "$WEEK"} "${how[@]}" \
             --upload 'aws s3 sync weekly/e "s3://$BUCKET/e/" --endpoint-url "$R2" --only-show-errors --cache-control "public, max-age=31536000" --content-type image/jpeg'
