@@ -5,8 +5,7 @@ name: Offline database
 # tools/archive_download.py on his Mac reads it and saves every photo and video into Google Drive.
 
 on:
-  schedule:
-    - cron: '0 2 * * 0'    # Sunday 2 or 3am UK
+  # Timed runs are started on time by the Mac mini home server (~/macmini-kit/gh-timers/timers.txt), not GitHub's late timer (Darpan, 18 Dec 2026: "DO IT")
   workflow_dispatch:
 
 permissions:

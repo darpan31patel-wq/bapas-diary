@@ -6,8 +6,7 @@ name: Studio photo packs
 # not the daily picture, the release, Drive or main. Run it by hand with dates to add any other day, or with months
 # (YYYY-MM) to make any month's poster pack in packs/month/ (this month and the next are made every day).
 on:
-  schedule:
-    - cron: '30 9 * * *'   # 9:30 UTC, after the morning picture and outside baps.org's busy early hours
+  # Timed runs are started on time by the Mac mini home server (~/macmini-kit/gh-timers/timers.txt), not GitHub's late timer (Darpan, 18 Dec 2026: "DO IT")
   workflow_dispatch:
     inputs:
       dates:

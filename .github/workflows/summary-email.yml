@@ -7,8 +7,7 @@
 # Timed runs only happen from main, so this file goes on main with Darpan's typed yes.
 name: summary-email
 on:
-  schedule:
-    - cron: '0 8 * * 1'   # Monday 08:00 UTC: 8 am UK in winter, 9 am in summer
+  # Timed runs are started on time by the Mac mini home server (~/macmini-kit/gh-timers/timers.txt), not GitHub's late timer (Darpan, 18 Dec 2026: "DO IT")
   workflow_dispatch:      # Actions, summary-email, Run workflow: sends this week's email now
 permissions:
   contents: read
