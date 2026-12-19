@@ -11,6 +11,9 @@ the best six in <year>-best.jpg, the rest smaller in <year>-more.jpg (photos joi
 one's place), with a sheet of small thumbnails per year (<year>-thumbs.jpg), so the pack stays light.
 To open fast (website project, 13 Nov 2026) the pack also carries picks.jpg, one sheet with every card's chosen photo
 at card size, and <year>-small.jpg, the best six again at half the size. Both are extras: nothing else changes.
+Once the morning run has made the day's picture (archive/shown.json holds the day), each year starts on the very photo
+the run used, so the Studio opens on the picture that went out (website project, 1 December 2026); every photo also
+carries its address (i), and each year says whether the run showed it (shown).
 Read only: nothing here changes the daily picture, shown.json or the release."""
 import datetime, json, os, re, sqlite3, sys
 
@@ -161,6 +164,28 @@ def album_span(x):
     return (lo, hi) if lo and hi and lo != hi else (None, None)
 
 
+def run_photo(r, xs):
+    """The photo the morning run showed for a year (r: its archive/shown.json entry) among xs: by address, else by the
+    photo itself (make.fingerprint, as the channel's addresses change), else by caption. None when it isn't there."""
+    tests = (lambda x: x.get('i') == r.get('i'),
+             lambda x: bool(r.get('f')) and 'path' in x and make.same_photo(make.fingerprint(x), r['f']),
+             lambda x: bool(r.get('c')) and make.caption(x) == r['c'])
+    for test in tests:
+        for x in xs:
+            try:
+                if test(x):
+                    return x
+            except Exception:
+                pass
+    return None
+
+
+def run_mark(run):
+    """A short mark of the morning run's picks for a day, so a pack knows which run it was matched to."""
+    import hashlib
+    return hashlib.sha1(json.dumps(run, sort_keys=True).encode()).hexdigest()[:12] if run else None
+
+
 def items_for(day, cache):
     """The day's photos, gathered as make.main() does."""
     mmdd = f'{day:%m-%d}'
@@ -200,6 +225,7 @@ def main():
     out = os.path.join(sys.argv[2] if len(sys.argv) > 2 else 'dashboard/packs', str(day))
     os.makedirs(out, exist_ok=True)
     seen = make.shown
+    run = seen().get(str(day)) or {}   # the morning run's own photo per year, once it has made this day's picture
     make.shown = lambda: {d: v for d, v in seen().items() if d < str(day)}   # only the days before it, as its own morning run sees them
     items, tg_evs = items_for(day, os.path.join(make.HERE, '.cache'))
     album_days(items)
@@ -212,11 +238,13 @@ def main():
     make.compose(photos, day, seed=f'{day:%m-%d}', style=make.LIVE_STYLE, history=story).convert('RGB') \
         .resize((2400, round(2400 * make.H / make.W)), Image.LANCZOS).save(os.path.join(out, 'real.jpg'), quality=85)
 
-    years, picks = [], []
-    for w in make.WORKINGS:
-        if w['pick'] is None:
-            continue
-        rows = [w['pick']] + [x for _, x, _ in w['rows'] if x is not w['pick']]
+    years, picks, matched, missing = [], [], [], []
+    have_years = {w['year'] for w in make.WORKINGS if w['pick'] is not None}
+    workings = [w for w in make.WORKINGS if w['pick'] is not None]
+    workings += [dict(year=int(y), mode='morning run', rows=[], pick=None) for y in run if y.isdigit() and int(y) not in have_years]
+    workings.sort(key=lambda w: w['year'])
+    for w in workings:
+        rows = ([w['pick']] if w['pick'] is not None else []) + [x for _, x, _ in w['rows'] if x is not w['pick']]
         have = {x['i'] for x in rows}
         # every other photo of the year: first those where Bapa is recognised (biggest face first), then the rest, so
         # any photo of the day can be chosen (Darpan, 28 Oct 2026: 'all the pictures available for that year')
@@ -228,9 +256,20 @@ def main():
             face = FACES.get(x['path'])
             (more if face else rest).append(dict(x, face=face, crop='frame' if face else 'whole', special=make.is_special(x.get('c') or ''), nobapa=not face))
         more.sort(key=lambda x: -x['face'][3])
+        order = rows[:6] + more + rest
+        r = run.get(str(w['year']))
+        if r:   # the photo the morning run used goes first, wherever the pick here put it
+            x = run_photo(r, rows + more + rest)
+            if x is None:
+                missing.append(w['year'])
+            else:
+                matched.append(w['year'])
+                order = [x] + [o for o in order if o is not x]
+        if not order:
+            continue
         cands, ims = [], []
         blobs = {f: open(os.path.join(out, f'{w["year"]}-{f}.jpg'), 'wb') for f in ('best', 'more', 'small')}
-        for k, x in enumerate(rows[:6] + more + rest):
+        for k, x in enumerate(order):
             try:
                 im = x['im'].copy() if 'im' in x else Image.open(x['path']).convert('RGB')
             except Exception:
@@ -251,13 +290,14 @@ def main():
                               face=[round(v * s, 1) for v in x['face']] if x['face'] else None,
                               crop=x.get('crop', 'frame'), caption=make.caption(x), original=x.get('c') or '',
                               place=make.place(x), date=d, special=bool(x.get('special')), nice=bool(x.get('nice')),
-                              festival=fest, album_from=lo, album_to=hi, **({'small': tiny} if tiny else {}), **({'nobapa': True} if x.get('nobapa') else {})))
+                              festival=fest, album_from=lo, album_to=hi, i=x.get('i') or '', **({'small': tiny} if tiny else {}), **({'nobapa': True} if x.get('nobapa') else {})))
         for f, b in blobs.items():
             b.close()
             if os.path.getsize(b.name) == 0:
                 os.remove(b.name)
         thumbs(ims, [c['face'] for c in cands], os.path.join(out, f'{w["year"]}-thumbs.jpg'))
-        years.append(dict(year=w['year'], mode=w['mode'], cands=cands, thumbs=f'{w["year"]}-thumbs.jpg'))
+        years.append(dict(year=w['year'], mode=w['mode'], cands=cands, thumbs=f'{w["year"]}-thumbs.jpg',
+                          **({'shown': str(w['year']) in run} if run else {})))
         if ims:
             picks.append((years[-1], ims[0]))
     sheet = picks_sheet(picks, os.path.join(out, 'picks.jpg'))
@@ -280,6 +320,8 @@ def main():
                 footer=make.FOOTER, cal_line=cal[0] if cal else '', tomorrow=cal[1] if cal else '',
                 story=dict(year=story['date'][:4], line=story.get('line', '')) if story else None,
                 whatsapp=wa.strip(), years=years, cell=CELL, cols=COLS, every=True, albums=True, picks=sheet, made=datetime.datetime.utcnow().isoformat(timespec='minutes') + 'Z')
+    if run:   # matched to the morning run's own picture: which years start on its photo, and any it showed that weren't found
+        pack['run'] = dict(mark=run_mark(run), matched=matched, not_found=missing)
     json.dump(pack, open(os.path.join(out, 'pack.json'), 'w'), indent=1, ensure_ascii=False)
     print(f'{day}: {len(years)} years, {sum(len(y["cands"]) for y in years)} photos -> {out}')
 

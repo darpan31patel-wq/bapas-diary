@@ -8,6 +8,12 @@ name: Studio photo packs
 on:
   schedule:
     - cron: '30 9 * * *'   # 9:30 UTC, after the morning picture and outside baps.org's busy early hours
+  # as soon as the morning picture is made, today's pack is made again from it (website project, 1 December 2026: the
+  # 9:30 timer is often many hours late, so the Studio showed a guess made days before instead of the picture sent)
+  workflow_run:
+    workflows: ["Bapa's Diary"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       dates:
@@ -38,27 +44,41 @@ permissions:
 
 jobs:
   packs:
-    if: ${{ !inputs.special && !inputs.uk_europe && !inputs.uk_europe_add }}
+    if: ${{ !inputs.special && !inputs.uk_europe && !inputs.uk_europe_add && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     concurrency: studio   # the packs and a remake both write the studio branch: never at the same time
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: After the morning run, is today's pack still not the picture it made? (else nothing to do)
+        id: need
+        if: github.event_name == 'workflow_run'
+        run: |
+          git fetch -q --depth 1 origin studio || true
+          D=$(TZ=Europe/London date +%F)
+          git show "origin/studio:packs/day/$D/pack.json" > /tmp/today-pack.json 2>/dev/null || echo '{}' > /tmp/today-pack.json
+          python3 -c "import sys; sys.path.insert(0, 'tools'); import datetime, studio_packs as s; m = s.run_mark(datetime.date.fromisoformat('$D')); print('go=' + ('1' if m and s.needs_run('/tmp/today-pack.json', m) else '0'))" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
+        if: steps.need.outputs.go != '0'
         with:
           python-version: '3.12'
           cache: pip
       - run: pip install -q -r requirements.txt
+        if: steps.need.outputs.go != '0'
       - name: Bring the packs already made
+        if: steps.need.outputs.go != '0'
         run: |
           mkdir -p site
           if git fetch -q --depth 1 origin studio; then git archive origin/studio | tar -x -C site; fi
       - name: Bring the archive database (each album's first and last day)
+        if: steps.need.outputs.go != '0'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download database -p bapas.db.gz --clobber && gunzip -f bapas.db.gz
       - name: Open Darpan's downloaded archive in Drive (the photos come from there, baps.org only for anything it lacks)
+        if: steps.need.outputs.go != '0'
         continue-on-error: true
         timeout-minutes: 8
         env:
@@ -73,11 +93,16 @@ jobs:
           [ -f bapas.db ] || { gh release download database -p bapas.db.gz --clobber && gunzip -f bapas.db.gz; }
           echo "ARCHIVE=gdrive:Bapa's Archive" >> "$GITHUB_ENV"
       - name: Make the new packs
+        if: steps.need.outputs.go != '0'
         env:
           DATES: ${{ inputs.dates }}
           MONTHS: ${{ inputs.months }}
-        run: python tools/studio_packs.py site --dates "$DATES" --months "$MONTHS"
+          # straight after the morning run only today is made again (and today's special pack, as every run); the
+          # coming days and the month posters wait for the 9:30 run, outside baps.org's busy early hours
+          ONLY_TODAY: ${{ github.event_name == 'workflow_run' && '--days 1 --no-months' || '' }}
+        run: python tools/studio_packs.py site --dates "$DATES" --months "$MONTHS" $ONLY_TODAY
       - name: Bring the list of UK and Europe backup pictures (packs/uk-europe/index.json, made by the uk_europe job)
+        if: steps.need.outputs.go != '0'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,6 +110,7 @@ jobs:
           gh release download uk-europe -p index.json -D site/packs/uk-europe --clobber
           python tools/uk_europe_packs.py site   # each special pack of such a day says its backup is ready (field uk_europe)
       - name: Save them on the studio branch (one fresh commit, so old photos don't pile up)
+        if: steps.need.outputs.go != '0'
         env:
           TOKEN: ${{ github.token }}
           TO: ${{ inputs.to || 'studio' }}

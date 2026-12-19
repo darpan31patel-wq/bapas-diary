@@ -11,8 +11,11 @@ packs/special/checked.json remembers the days already looked at, so a day with n
 The next 3 big special days up to 90 days ahead (Every festival days, big days in BAPS history, his own chosen days)
 have their special packs made early and kept until the day has passed (Darpan, 9 Nov 2026).
 A month poster's pack (Darpan, 13 Nov 2026: 'choose any month of any year in the Studio and make its poster') is made
-for every month asked for with --months, and for this month and the next one on every run: see month_packs."""
-import argparse, datetime, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
+for every month asked for with --months, and for this month and the next one on every run: see month_packs.
+Today's day pack is made again once the morning run has made today's picture (website project, 1 December 2026: the
+Studio showed a guess made five days before): each year starts on the photo the run used and real.jpg is the run's own
+picture from the 'today' release, the one that goes out at 2pm. studio.yml starts this as soon as daily.yml finishes."""
+import argparse, datetime, hashlib, io, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +46,71 @@ def sent_caption(today):
         return None
     text = get('caption.txt')
     return None if text is None else (tidy(text), 'morning run')
+
+
+def run_mark(today):
+    """A short mark of the morning run's picks for today (archive/shown.json, as tools/dashboard_pack.py marks a pack),
+    or None while the run hasn't made today's picture yet (the 'today' release still holds another day)."""
+    try:
+        run = json.load(open(os.path.join(HERE, 'archive', 'shown.json'))).get(str(today))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(run, dict) or not run:
+        return None
+    try:
+        if urllib.request.urlopen(RELEASE + 'date.txt', timeout=60).read().decode().strip() != str(today):
+            return None
+    except Exception:
+        return None
+    return hashlib.sha1(json.dumps(run, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def needs_run(pack_file, mark):
+    """True when today's pack isn't yet the morning run's: never matched to it, matched to an earlier run, or its
+    real.jpg is still drawn here rather than the picture that went out."""
+    if not mark:
+        return False
+    try:
+        got = json.load(open(pack_file)).get('run') or {}
+    except (OSError, ValueError):
+        return True
+    return got.get('mark') != mark or got.get('real') != 'morning run'
+
+
+def real_from_release(out):
+    """real.jpg = the morning run's own picture (bapas-diary.jpg on the 'today' release), 2400 wide as before."""
+    from PIL import Image
+    try:
+        data = urllib.request.urlopen(RELEASE + 'bapas-diary.jpg', timeout=120).read()
+        im = Image.open(io.BytesIO(data)).convert('RGB')
+        im.resize((2400, round(2400 * im.height / im.width)), Image.LANCZOS).save(os.path.join(out, 'real.jpg'), quality=85)
+        return True
+    except Exception as e:
+        print('  the morning run\'s picture could not be read:', e)
+        return False
+
+
+def match_run(days_dir, today, mark):
+    """Makes today's day pack again now the morning run has made the picture, in a folder of its own so the pack
+    already there stays if anything fails, then puts the run's own picture in as real.jpg."""
+    print('making', today, 'again from the morning run\'s picture', flush=True)
+    work = os.path.join(days_dir, '.run')
+    shutil.rmtree(work, ignore_errors=True)
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'tools', 'dashboard_pack.py'), str(today), work])
+    new = os.path.join(work, str(today))
+    if r.returncode or not os.path.exists(os.path.join(new, 'pack.json')):
+        print('  could not make it again: today\'s pack stays as it was')
+        shutil.rmtree(work, ignore_errors=True)
+        return
+    pack = json.load(open(os.path.join(new, 'pack.json'), encoding='utf-8'))
+    run = pack.setdefault('run', dict(mark=mark, matched=[], not_found=[]))
+    run['real'] = 'morning run' if real_from_release(new) else 'drawn here'
+    run['at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='minutes')
+    json.dump(pack, open(os.path.join(new, 'pack.json'), 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+    shutil.rmtree(os.path.join(days_dir, str(today)), ignore_errors=True)
+    shutil.move(new, os.path.join(days_dir, str(today)))
+    shutil.rmtree(work, ignore_errors=True)
+    print(f'  years starting on the run\'s photo: {len(run["matched"])}; not found: {run["not_found"] or "none"}; real.jpg: {run["real"]}')
 
 
 def month_packs(packs, asked, today):
@@ -116,6 +184,7 @@ def main():
     ap.add_argument('--months', default='')
     ap.add_argument('--ahead', type=int, default=90, help='look this many days ahead for big special days')
     ap.add_argument('--next', type=int, default=3, help='keep the special packs of this many coming big special days ready')
+    ap.add_argument('--no-months', action='store_true', help='leave the month posters for the next full run')
     a = ap.parse_args()
     packs = os.path.join(a.site, 'packs')
     days_dir = os.path.join(packs, 'day')
@@ -128,10 +197,15 @@ def main():
     for d in filter(None, a.dates.split(',')):
         d = datetime.date.fromisoformat(d.strip())
         want.append(d); asked[str(d)] = str(today)
+    mark = run_mark(today)
+    print('the morning run has made today\'s picture' if mark else 'the morning run hasn\'t made today\'s picture yet')
     for d in want:
         made = os.path.join(days_dir, str(d), 'pack.json')
         # a pack made before every photo of the year was kept (28 Oct 2026), or before each photo carried its album's
         # first and last day (6 Nov 2026), is made again
+        if d == today and os.path.exists(made) and str(d) not in a.dates and needs_run(made, mark):
+            match_run(days_dir, today, mark)
+            continue
         if os.path.exists(made) and str(d) not in a.dates and json.load(open(made)).get('albums'):
             continue
         print('making', d, flush=True)
@@ -139,6 +213,11 @@ def main():
         if r.returncode:
             print('  could not make', d)
             shutil.rmtree(os.path.join(days_dir, str(d)), ignore_errors=True)
+        elif d == today and mark:   # made here for the first time today, after the run: its photo first already, real.jpg the run's
+            p = json.load(open(made, encoding='utf-8'))
+            if p.get('run') and real_from_release(os.path.dirname(made)):
+                p['run']['real'] = 'morning run'
+                json.dump(p, open(made, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
     # packs made before the picks sheet and the small photos (13 Nov 2026) gain them from the photos they already
     # hold: nothing is picked again, so a day Darpan has worked on stays as it is
     plain = [os.path.join(days_dir, n) for n in sorted(os.listdir(days_dir)) if os.path.exists(os.path.join(days_dir, n, 'pack.json'))
@@ -206,7 +285,8 @@ def main():
     checked = {k: v for k, v in checked.items() if (today - datetime.date.fromisoformat(k)).days <= 3 or k in asked}
     json.dump(checked, open(checked_file, 'w'), indent=1)
     json.dump(asked, open(keep_file, 'w'), indent=1)
-    month_packs(packs, a.months, today)
+    if not a.no_months:
+        month_packs(packs, a.months, today)
     idx = dict(days=sorted(n for n in os.listdir(days_dir) if os.path.exists(os.path.join(days_dir, n, 'pack.json'))),
                specials=sorted(n for n in os.listdir(specials_dir) if os.path.exists(os.path.join(specials_dir, n, 'pack.json'))),
                months=sorted(n for n in os.listdir(os.path.join(packs, 'month')) if os.path.exists(os.path.join(packs, 'month', n, 'pack.json'))),
